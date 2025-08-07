@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Suffolk Housing Map</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <style>
+    html,body{margin:0;height:100%}
+    #map{height:100vh;width:100vw}
+
+    /* === CONTROL PANEL === */
+    .control-box{
+      position:absolute;
+      bottom:1rem;
+      right:1rem;          /* moved to bottom‑right */
+      z-index:1000;
+      background:#ffffffee;
+      padding:0.75rem 1rem;
+      border-radius:6px;
+      font-family:sans-serif;
+      box-shadow:0 2px 6px rgba(0,0,0,.15);
+      max-height:90vh;
+      overflow:auto;
+    }
+    .control-box label{display:block;margin-bottom:.35rem;cursor:pointer}
+    .swatch{
+      display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:2px;vertical-align:middle;
+    }
+
+    /* === INFO BOX === */
+    #infoBox{
+      position:absolute;
+      bottom:1rem;
+      left:1rem;
+      z-index:1000;
+      background:#ffffffee;
+      padding:0.6rem 1rem;
+      font-family:sans-serif;
+      border-radius:6px;
+      box-shadow:0 2px 6px rgba(0,0,0,.15);
+      max-width:260px;
+      line-height:1.35;
+    }
+  </style>
+</head>
+<body>
+  <!-- Filter UI -->
+  <div id="filter" class="control-box"></div>
+  <!-- Info panel -->
+  <div id="infoBox">Click on a feature to see details.</div>
+  <!-- Map container -->
+  <div id="map"></div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    /* ==================================================
+       1. MAP INITIALISATION (CartoDB Positron base map)
+       ================================================== */
+    const map = L.map('map');
+    const positron = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+      attribution:'© OpenStreetMap © CARTO',
+      maxZoom:19
+    }).addTo(map);
+
+    /* ==================================================
+       2. SUFFOLK OUTLINE (thick black border, non‑clickable)
+       ================================================== */
+    const boundaryURL = 'https://raw.githubusercontent.com/EdShorthouse/suffolkmap/main/suffolk.geojson';
+    fetch(boundaryURL)
+      .then(r=>r.ok?r.json():Promise.reject(r.statusText))
+      .then(gj=>{
+        const boundary = L.geoJSON(gj, {
+          style:{color:'#000',weight:3,fillOpacity:0},
+          interactive:false              // ← so it never blocks clicks
+        }).addTo(map);
+        map.fitBounds(boundary.getBounds(), {padding:[20,20]});
+      })
+      .catch(e=>console.warn('Boundary load failed',e));
+
+    /* ==================================================
+       3. DATA, PALETTE & ORDERED CATEGORIES
+       ================================================== */
+    let geojsonData, geojsonLayer;
+
+    // Ordered list for the checkbox UI
+    const orderedCategories = [
+      'Residential',
+      'Employment',
+      'Mixed Use',
+      'Land with Planning Permission',
+      'Land allocated for open space',
+      'Land allocated for retail use',
+      'Land allocated for Car Park',
+      'Land allocated for community use',
+      'Land with the potential for housing-led redevelopment',
+      'Strategic Allocation',
+      'Land allocated for Leisure Use',
+      'Allocation: future housing growth & infrastructure improvement',
+      'Land allocated for Education and ancillary Use/ Waterfront Use',
+      'Land allocated for Park and Ride',
+      'Land allocated for extension to Country Park',
+      'Other'
+    ];
+
+    // Colour palette per category
+    const palette = {
+      'Residential':'#e31a1c',                      // red
+      'Employment':'#1f78b4',                       // blue
+      'Mixed Use':'#33a02c',                        // green
+      'Land with Planning Permission':'#6a3d9a',    // purple
+      'Land allocated for open space':'#b2df8a',    // light green
+      'Land allocated for retail use':'#fdbf6f',    // peach
+      'Land allocated for Car Park':'#ff7f00',      // orange
+      'Land allocated for community use':'#cab2d6', // lavender
+      'Land with the potential for housing-led redevelopment':'#8c6d31',
+      'Strategic Allocation':'#009688',             // teal
+      'Land allocated for Leisure Use':'#b15928',
+      'Allocation: future housing growth & infrastructure improvement':'#a6cee3',
+      'Land allocated for Education and ancillary Use/ Waterfront Use':'#ff9f4d',
+      'Land allocated for Park and Ride':'#8c564b',
+      'Land allocated for extension to Country Park':'#dede00',
+      'Other':'#999999'
+    };
+
+    /* ==================================================
+       4. LOAD GEOJSON & BUILD UI
+       ================================================== */
+    fetch('./west_suffolk_test.geojson')
+      .then(r=>r.ok?r.json():Promise.reject(r.statusText))
+      .then(gj=>{
+        geojsonData = gj;
+        populateCheckboxes(gj);
+        updateMap();
+      })
+      .catch(e=>console.error('Could not load data.geojson',e));
+
+    /* ---------------- UI: checkbox list ---------------- */
+    function populateCheckboxes(data){
+      const div = document.getElementById('filter');
+      div.innerHTML = '<strong>Land‑use Filters</strong><br/>';
+
+      const present = new Set(data.features.map(f=>f.properties.land_use).filter(Boolean));
+
+      orderedCategories.forEach(cat=>{
+        if(!present.has(cat)) return;               // show only categories present in data
+        const id = 'chk-' + cat.replace(/\s+/g,'-');
+        const colour = palette[cat] || '#666';
+        const label = document.createElement('label');
+        label.innerHTML = `<input type="checkbox" id="${id}" value="${cat}" checked> <span class="swatch" style="background:${colour}"></span>${cat}`;
+        div.appendChild(label);
+        document.getElementById(id).addEventListener('change', updateMap);
+      });
+    }
+
+    /* ---------------- DRAW / REDRAW LAYER -------------- */
+    function updateMap(){
+      const selected = Array.from(document.querySelectorAll('#filter input:checked')).map(cb=>cb.value);
+      if(geojsonLayer) map.removeLayer(geojsonLayer);
+
+      geojsonLayer = L.geoJSON(geojsonData, {
+        filter: f => selected.length === 0 || selected.includes(f.properties.land_use),
+        style:  f => ({
+          color: palette[f.properties.land_use] || '#666',
+          weight: 1,
+          fillOpacity: 0.5
+        }),
+        onEachFeature: (f, l) => {
+          const p = f.properties || {};
+          const html = `<strong>${p.address || p.site_refer || 'Untitled site'}</strong><br>` +
+                       `${p.land_use || '—'}<br>` +
+                       `${(p.dwellings ? Number(p.dwellings).toLocaleString() : 0)} dwellings`;
+          l.bindPopup(html);
+          l.on('click', () => {
+            document.getElementById('infoBox').innerHTML = html;
+          });
+        }
+      }).addTo(map);
+
+      if(geojsonLayer.getLayers().length){
+        map.fitBounds(geojsonLayer.getBounds(), {maxZoom:14, padding:[20,20]});
+      }
+    }
+  </script>
+</body>
+</html>
